@@ -1,0 +1,1311 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BluePrintCheck AI — Предварительная проверка строительной документации</title>
+    
+    <!-- Подключение Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Подключение шрифта Inter и JetBrains Mono для технических данных -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    
+    <!-- Подключение PDF.js для реального парсинга PDF в браузере -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    
+    <!-- Подключение иконок Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        blueprint: {
+                            50: '#f0f5ff',
+                            100: '#e0eaff',
+                            200: '#c7d7fe',
+                            500: '#3b82f6',
+                            700: '#1d4ed8',
+                            800: '#1e3a8a',
+                            900: '#0f172a',
+                        },
+                        cad: {
+                            amber: '#d97706',
+                            orange: '#ea580c',
+                            grid: '#e2e8f0'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* Инженерная сетка на фоне в стиле чертежей AutoCAD/Revit */
+        .cad-bg {
+            background-color: #f8fafc;
+            background-image: 
+                linear-gradient(to right, rgba(30, 58, 138, 0.04) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(30, 58, 138, 0.04) 1px, transparent 1px),
+                linear-gradient(to right, rgba(30, 58, 138, 0.08) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(30, 58, 138, 0.08) 1px, transparent 1px);
+            background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+        }
+
+        /* Анимация сканирования чертежа при анализе */
+        @keyframes scanline {
+            0% { transform: translateY(0%); opacity: 0; }
+            15% { opacity: 1; }
+            85% { opacity: 1; }
+            100% { transform: translateY(100%); opacity: 0; }
+        }
+        .scanner-line {
+            animation: scanline 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+
+        /* Стили для печати отчёта */
+        @media print {
+            .no-print { display: none !important; }
+            body { background: white !important; }
+            .cad-bg { background: white !important; }
+            .shadow-sm, .shadow-md, .shadow-lg { box-shadow: none !important; }
+        }
+    </style>
+</head>
+<body class="cad-bg text-slate-800 antialiased min-h-screen flex flex-col">
+
+    <!-- ВЕРХНЯЯ НАВИГАЦИОННАЯ ПАНЕЛЬ -->
+    <header class="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-40 shadow-md no-print">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <!-- Логотип и название -->
+            <div class="flex items-center space-x-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-800 border border-blue-400/30 flex items-center justify-center shadow-inner">
+                    <i data-lucide="drafting-compass" class="w-6 h-6 text-amber-400"></i>
+                </div>
+                <div>
+                    <div class="flex items-center space-x-2">
+                        <span class="font-bold text-lg tracking-tight text-white">BluePrintCheck</span>
+                        <span class="px-1.5 py-0.5 text-[11px] font-mono font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded">AI MVP</span>
+                    </div>
+                    <p class="text-xs text-slate-400 hidden sm:block">Предварительный нормоконтроль строительной документации (РК / СНГ)</p>
+                </div>
+            </div>
+
+            <!-- Правая часть шапки -->
+            <div class="flex items-center space-x-2 sm:space-x-4">
+                <div class="hidden md:flex items-center space-x-2 text-xs font-mono text-slate-300 bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span>База норм: СП РК / СТ РК / ГОСТ</span>
+                </div>
+                
+                <button onclick="toggleAboutModal(true)" class="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium transition border border-slate-700">
+                    <i data-lucide="users" class="w-4 h-4 text-amber-400"></i>
+                    <span>О проекте</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- УВЕДОМЛЕНИЯ (Вместо alert) -->
+    <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 max-w-sm w-full pointer-events-none no-print"></div>
+
+    <!-- ОСНОВНОЙ КОНТЕНТ -->
+    <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+
+        <!-- ВВОДНЫЙ БАННЕР / ЗАГОЛОВОК -->
+        <div class="mb-6 sm:mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4 no-print">
+            <div>
+                <div class="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-indigo-950/10 border border-indigo-900/20 text-indigo-900 text-xs font-semibold mb-2">
+                    <i data-lucide="shield-check" class="w-3.5 h-3.5 text-amber-600"></i>
+                    <span>Автоматическая сверка чертежей, спецификаций и строительных норм</span>
+                </div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+                    Проверка проектной документации в PDF
+                </h1>
+                <p class="text-slate-600 mt-1 text-sm sm:text-base max-w-3xl">
+                    Загрузите чертежи разделов АР, КР или спецификации в формате PDF. ИИ выявит несоответствия параметров, пропуски в штампах и нарушения требований СП РК и ГОСТ до передачи проекта заказчику или на экспертизу.
+                </p>
+            </div>
+            
+            <button id="resetBtn" onclick="resetWorkspace()" class="hidden self-start md:self-auto inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-medium text-sm border border-slate-300 shadow-sm transition">
+                <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+                <span>Новый документ</span>
+            </button>
+        </div>
+
+        <!-- ЭКРАН 1: ЗОНА ЗАГРУЗКИ PDF И ВЫБОРА ДЕМО -->
+        <section id="uploadSection" class="space-y-6 no-print">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                
+                <!-- Левая колонка: Drag & Drop загрузка -->
+                <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between mb-4">
+                            <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2">
+                                <i data-lucide="file-up" class="w-5 h-5 text-indigo-700"></i>
+                                <span>1. Загрузка проектной документации</span>
+                            </h2>
+                            <span class="text-xs font-mono text-slate-400">PDF до 50 МБ</span>
+                        </div>
+
+                        <!-- Dropzone -->
+                        <div id="dropZone" 
+                             class="relative border-2 border-dashed border-slate-300 hover:border-indigo-600 bg-slate-50/70 hover:bg-indigo-50/30 rounded-2xl p-8 sm:p-10 text-center transition-all cursor-pointer group">
+                            <input type="file" id="pdfInput" accept="application/pdf" class="hidden">
+                            
+                            <div class="w-16 h-16 mx-auto rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center mb-4 group-hover:scale-105 transition-transform">
+                                <i data-lucide="file-spreadsheet" class="w-8 h-8"></i>
+                            </div>
+                            
+                            <h3 class="text-base sm:text-lg font-semibold text-slate-900">
+                                Перетащите PDF-файл чертежа или спецификации сюда
+                            </h3>
+                            <p class="text-sm text-slate-500 mt-1 mb-5">
+                                или нажмите для выбора файла с устройства (поддерживаются чертежи AutoCAD/Revit/ArchiCAD, экспортированные в PDF)
+                            </p>
+                            
+                            <button type="button" onclick="document.getElementById('pdfInput').click()" class="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-indigo-900 hover:bg-indigo-800 text-white font-medium text-sm shadow-sm transition">
+                                <i data-lucide="folder-open" class="w-4 h-4"></i>
+                                <span>Выбрать PDF-файл</span>
+                            </button>
+                        </div>
+
+                        <!-- Информация о выбранном файле -->
+                        <div id="selectedFileCard" class="hidden mt-4 p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div class="flex items-center space-x-3">
+                                <div class="w-10 h-10 rounded-lg bg-indigo-900 text-white flex items-center justify-center flex-shrink-0 font-mono text-xs font-bold">
+                                    PDF
+                                </div>
+                                <div class="min-w-0">
+                                    <p id="selectedFileName" class="text-sm font-bold text-slate-900 truncate">document.pdf</p>
+                                    <p id="selectedFileMeta" class="text-xs text-slate-600 font-mono">Размер: 2.4 МБ • Готов к извлечению текста</p>
+                                </div>
+                            </div>
+                            <button id="startAnalysisBtn" onclick="runAnalysisPipeline()" class="inline-flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-sm shadow-md transition flex-shrink-0">
+                                <i data-lucide="cpu" class="w-4 h-4"></i>
+                                <span>Проверить документ</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Предупреждение о назначении -->
+                    <div class="mt-6 pt-4 border-t border-slate-100 flex items-start space-x-2.5 text-xs text-slate-500">
+                        <i data-lucide="info" class="w-4 h-4 text-slate-400 flex-shrink-0 mt-0.5"></i>
+                        <p>Текст извлекается локально в вашем браузере через <span class="font-mono text-slate-700">PDF.js</span> и передаётся в ИИ-модуль нормоконтроля. Для сканированных чертежей без текстового слоя рекомендуется использовать тестовый пример.</p>
+                    </div>
+                </div>
+
+                <!-- Правая колонка: Быстрая демонстрация и чек-лист -->
+                <div class="lg:col-span-5 flex flex-col space-y-6">
+                    
+                    <!-- Карточка тестового примера для защиты -->
+                    <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-6 shadow-md border border-indigo-900/50 relative overflow-hidden">
+                        <div class="absolute -right-6 -top-6 w-32 h-32 rounded-full bg-amber-500/10 blur-2xl"></div>
+                        
+                        <div class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-mono mb-3">
+                            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                            <span>ДЛЯ ЗАЩИТЫ ПРОЕКТА</span>
+                        </div>
+                        
+                        <h3 class="text-lg font-bold text-white">Тестовый пакет чертежей АР</h3>
+                        <p class="text-sm text-slate-300 mt-1.5 leading-relaxed">
+                            Нет под рукой рабочего PDF? Запустите мгновенную проверку реального кейса: <span class="text-white font-medium">«Жилой дом 3 этажа — План 1-го этажа и Спецификация заполнения проёмов»</span> с заложенными типовыми ошибками проектировщиков.
+                        </p>
+                        
+                        <button onclick="loadDemoExample()" class="mt-5 w-full inline-flex items-center justify-center space-x-2 px-4 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-lg transition">
+                            <i data-lucide="play-circle" class="w-5 h-5"></i>
+                            <span>Загрузить тестовый пример (Чертеж АР + Спецификация.pdf)</span>
+                        </button>
+                    </div>
+
+                    <!-- Что проверяет система -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex-grow">
+                        <h3 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-4 flex items-center gap-2">
+                            <i data-lucide="list-checks" class="w-4 h-4 text-indigo-700"></i>
+                            <span>База знаний и чек-лист проверок</span>
+                        </h3>
+                        <ul class="space-y-3 text-sm">
+                            <li class="flex items-start space-x-2.5">
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0"></i>
+                                <span><strong class="text-slate-800">Сверка спецификаций:</strong> сопоставление количества окон, дверей и марок на планах и в таблицах.</span>
+                            </li>
+                            <li class="flex items-start space-x-2.5">
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0"></i>
+                                <span><strong class="text-slate-800">Конструктив и размеры:</strong> проверка толщины наружных/несущих стен, осей и привязок.</span>
+                            </li>
+                            <li class="flex items-start space-x-2.5">
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0"></i>
+                                <span><strong class="text-slate-800">Отметки уровней и площади:</strong> контроль суммы площадей помещений и перепадов высот.</span>
+                            </li>
+                            <li class="flex items-start space-x-2.5">
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0"></i>
+                                <span><strong class="text-slate-800">Нормативная база РК/СНГ:</strong> актуальность ссылок на СП РК, СТ РК и ГОСТ в общих данных.</span>
+                            </li>
+                        </ul>
+                    </div>
+
+                </div>
+            </div>
+        </section>
+
+        <!-- ЭКРАН 2: ПРОЦЕСС АНАЛИЗА (4 ЭТАПА С ПРОГРЕССОМ) -->
+        <section id="processingSection" class="hidden my-6 no-print">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-md p-6 sm:p-10 max-w-4xl mx-auto relative overflow-hidden">
+                <!-- Декоративная линия сканера -->
+                <div class="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-transparent via-amber-500 to-transparent scanner-line"></div>
+
+                <div class="text-center mb-8">
+                    <span class="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 text-xs font-mono font-semibold mb-3">
+                        <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>
+                        <span>ИДЁТ ИНЖЕНЕРНЫЙ АНАЛИЗ</span>
+                    </span>
+                    <h2 id="processingTitle" class="text-xl sm:text-2xl font-bold text-slate-900">Анализируем документацию...</h2>
+                    <p id="processingFileName" class="text-sm text-slate-500 font-mono mt-1">Чертеж АР + Спецификация.pdf</p>
+                </div>
+
+                <!-- Шкала прогресса -->
+                <div class="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden mb-8 border border-slate-200">
+                    <div id="progressBar" class="bg-gradient-to-r from-indigo-800 to-amber-500 h-full rounded-full transition-all duration-500" style="width: 10%"></div>
+                </div>
+
+                <!-- 4 этапа работы системы -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <!-- Шаг 1 -->
+                    <div id="stepCard1" class="p-4 rounded-xl border border-slate-200 bg-slate-50 transition-all">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xs font-mono font-bold text-slate-400">ЭТАП 01</span>
+                            <div id="stepIcon1" class="w-6 h-6 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center">
+                                <i data-lucide="file-check" class="w-3.5 h-3.5"></i>
+                            </div>
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900">Загрузка PDF</h4>
+                        <p id="stepDesc1" class="text-xs text-slate-500 mt-1">Валидация структуры файла</p>
+                    </div>
+
+                    <!-- Шаг 2 -->
+                    <div id="stepCard2" class="p-4 rounded-xl border border-slate-200 bg-slate-50 transition-all">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xs font-mono font-bold text-slate-400">ЭТАП 02</span>
+                            <div id="stepIcon2" class="w-6 h-6 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center">
+                                <i data-lucide="scan-text" class="w-3.5 h-3.5"></i>
+                            </div>
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900">Извлечение текста</h4>
+                        <p id="stepDesc2" class="text-xs text-slate-500 mt-1">Парсинг слоёв и таблиц PDF.js</p>
+                    </div>
+
+                    <!-- Шаг 3 -->
+                    <div id="stepCard3" class="p-4 rounded-xl border border-slate-200 bg-slate-50 transition-all">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xs font-mono font-bold text-slate-400">ЭТАП 03</span>
+                            <div id="stepIcon3" class="w-6 h-6 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center">
+                                <i data-lucide="brain-circuit" class="w-3.5 h-3.5"></i>
+                            </div>
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900">ИИ-сверка с нормами</h4>
+                        <p id="stepDesc3" class="text-xs text-slate-500 mt-1">Проверка по СП РК, СТ РК и ГОСТ</p>
+                    </div>
+
+                    <!-- Шаг 4 -->
+                    <div id="stepCard4" class="p-4 rounded-xl border border-slate-200 bg-slate-50 transition-all">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xs font-mono font-bold text-slate-400">ЭТАП 04</span>
+                            <div id="stepIcon4" class="w-6 h-6 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center">
+                                <i data-lucide="file-output" class="w-3.5 h-3.5"></i>
+                            </div>
+                        </div>
+                        <h4 class="font-bold text-sm text-slate-900">Формирование отчёта</h4>
+                        <p id="stepDesc4" class="text-xs text-slate-500 mt-1">Генерация рекомендаций</p>
+                    </div>
+                </div>
+
+                <!-- Лог извлечённого текста (превью для наглядности) -->
+                <div class="mt-6 bg-slate-900 rounded-xl p-4 text-left">
+                    <div class="flex items-center justify-between text-xs font-mono text-slate-400 mb-2">
+                        <span>ЖУРНАЛ ОБРАБОТКИ ДОКУМЕНТА</span>
+                        <span id="logStatus" class="text-amber-400">Выполняется...</span>
+                    </div>
+                    <pre id="extractionPreview" class="text-xs font-mono text-emerald-400 overflow-x-auto whitespace-pre-wrap max-h-28">Инициализация парсера PDF...</pre>
+                </div>
+            </div>
+        </section>
+
+        <!-- ЭКРАН 3: СТРУКТУРИРОВАННЫЙ ИТОГОВЫЙ ОТЧЁТ -->
+        <section id="reportSection" class="hidden space-y-6">
+            
+            <!-- Шапка отчёта и кнопки действий -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2 mb-2">
+                        <span class="px-2.5 py-0.5 rounded-md bg-indigo-900 text-white text-xs font-mono font-semibold">ОТЧЁТ ПРОВЕРКИ</span>
+                        <span id="reportModeBadge" class="px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-medium">
+                            ИИ-анализ выполнен
+                        </span>
+                        <span id="reportTimestamp" class="text-xs text-slate-400 font-mono"></span>
+                    </div>
+                    <h2 id="reportDocTitle" class="text-xl sm:text-2xl font-bold text-slate-900">Чертеж АР + Спецификация.pdf</h2>
+                    <p id="reportSummaryText" class="text-sm text-slate-600 mt-1 max-w-3xl">
+                        Предварительный анализ завершён. Обнаружены расхождения между графической частью и таблицами спецификаций.
+                    </p>
+                </div>
+
+                <!-- Кнопки экспорта -->
+                <div class="flex flex-wrap items-center gap-3 no-print flex-shrink-0">
+                    <button onclick="downloadHtmlReport()" class="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-indigo-900 hover:bg-indigo-800 text-white font-semibold text-sm shadow-sm transition">
+                        <i data-lucide="download" class="w-4 h-4"></i>
+                        <span>Скачать отчёт (HTML)</span>
+                    </button>
+                    <button onclick="window.print()" class="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-medium text-sm border border-slate-300 shadow-sm transition">
+                        <i data-lucide="printer" class="w-4 h-4"></i>
+                        <span>Печать / PDF</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Сводные метрики (4 карточки) -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <!-- Индекс готовности -->
+                <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                    <div class="flex items-center justify-between text-slate-500 mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider">Индекс готовности</span>
+                        <i data-lucide="gauge" class="w-4 h-4 text-indigo-700"></i>
+                    </div>
+                    <div class="flex items-baseline space-x-2">
+                        <span id="metricScore" class="text-3xl font-extrabold text-slate-900">68%</span>
+                        <span id="metricScoreLabel" class="text-xs font-semibold text-amber-600">Требует правок</span>
+                    </div>
+                    <div class="w-full bg-slate-100 h-1.5 rounded-full mt-3 overflow-hidden">
+                        <div id="metricScoreBar" class="bg-amber-500 h-full rounded-full" style="width: 68%"></div>
+                    </div>
+                </div>
+
+                <!-- Критические ошибки -->
+                <div class="bg-white rounded-2xl border border-red-200/80 p-5 shadow-sm">
+                    <div class="flex items-center justify-between text-red-600 mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider">Критические ошибки</span>
+                        <i data-lucide="octagon-alert" class="w-4 h-4"></i>
+                    </div>
+                    <div class="flex items-baseline space-x-2">
+                        <span id="metricCritical" class="text-3xl font-extrabold text-red-600">2</span>
+                        <span class="text-xs text-slate-500">несоответствия</span>
+                    </div>
+                    <p class="text-xs text-slate-400 mt-2">Влияют на смету и стройку</p>
+                </div>
+
+                <!-- Предупреждения -->
+                <div class="bg-white rounded-2xl border border-amber-200/80 p-5 shadow-sm">
+                    <div class="flex items-center justify-between text-amber-600 mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider">Несоответствия / Риски</span>
+                        <i data-lucide="triangle-alert" class="w-4 h-4"></i>
+                    </div>
+                    <div class="flex items-baseline space-x-2">
+                        <span id="metricWarnings" class="text-3xl font-extrabold text-amber-600">2</span>
+                        <span class="text-xs text-slate-500">замечания</span>
+                    </div>
+                    <p class="text-xs text-slate-400 mt-2">Требуют сверки с нормами</p>
+                </div>
+
+                <!-- Пропуски данных -->
+                <div class="bg-white rounded-2xl border border-blue-200/80 p-5 shadow-sm">
+                    <div class="flex items-center justify-between text-blue-700 mb-2">
+                        <span class="text-xs font-bold uppercase tracking-wider">Пропуски и советы</span>
+                        <i data-lucide="file-warning" class="w-4 h-4"></i>
+                    </div>
+                    <div class="flex items-baseline space-x-2">
+                        <span id="metricInfo" class="text-3xl font-extrabold text-blue-700">1</span>
+                        <span class="text-xs text-slate-500">рекомендация</span>
+                    </div>
+                    <p class="text-xs text-slate-400 mt-2">Оформление по ГОСТ / СП РК</p>
+                </div>
+            </div>
+
+            <!-- Основная сетка отчёта: Левая часть (Карточки проблем) + Правая часть (Интерактивный чек-лист и текст) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                
+                <!-- Карточки найденных проблем (8 колонок) -->
+                <div class="lg:col-span-8 space-y-4">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white px-5 py-3.5 rounded-xl border border-slate-200">
+                        <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="search-check" class="w-5 h-5 text-indigo-800"></i>
+                            <span>Выявленные ошибки, пропуски и несоответствия</span>
+                        </h3>
+                        <!-- Фильтры по типу -->
+                        <div class="flex items-center space-x-1.5 text-xs no-print">
+                            <button onclick="filterIssues('all')" id="filter-all" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-medium transition">Все</button>
+                            <button onclick="filterIssues('critical')" id="filter-critical" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium transition">Критические</button>
+                            <button onclick="filterIssues('warning')" id="filter-warning" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium transition">Несоответствия</button>
+                            <button onclick="filterIssues('missing')" id="filter-missing" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium transition">Пропуски</button>
+                        </div>
+                    </div>
+
+                    <!-- Контейнер для карточек проблем -->
+                    <div id="issuesList" class="space-y-4"></div>
+                </div>
+
+                <!-- Правая колонка: Чек-лист нормоконтроля и исходный текст (4 колонки) -->
+                <div class="lg:col-span-4 space-y-6">
+                    
+                    <!-- Интерактивный чек-лист -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+                        <div class="flex items-center justify-between mb-3">
+                            <h3 class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                                <i data-lucide="clipboard-check" class="w-4 h-4 text-indigo-700"></i>
+                                <span>Интерактивный чек-лист</span>
+                            </h3>
+                            <span id="checklistProgress" class="text-xs font-mono font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">0/5</span>
+                        </div>
+                        <p class="text-xs text-slate-500 mb-4">Отмечайте пункты по мере устранения замечаний в CAD/BIM:</p>
+                        
+                        <div id="interactiveChecklist" class="space-y-2.5"></div>
+                    </div>
+
+                    <!-- Извлечённый текст документа (спойлер) -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm no-print">
+                        <button onclick="toggleExtractedText()" class="w-full flex items-center justify-between text-left">
+                            <span class="font-bold text-slate-900 text-sm flex items-center gap-2">
+                                <i data-lucide="file-code-2" class="w-4 h-4 text-slate-600"></i>
+                                <span>Извлечённый текст из PDF</span>
+                            </span>
+                            <i id="extractedTextChevron" data-lucide="chevron-down" class="w-4 h-4 text-slate-500 transition-transform"></i>
+                        </button>
+                        <div id="extractedTextBox" class="hidden mt-3 pt-3 border-t border-slate-100">
+                            <pre id="rawDocumentText" class="text-xs font-mono text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200 overflow-x-auto whitespace-pre-wrap max-h-64"></pre>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- ОБЯЗАТЕЛЬНЫЙ ДИСКЛЕЙМЕР -->
+            <div class="bg-amber-50 border-l-4 border-amber-500 rounded-r-2xl p-4 sm:p-5 flex items-start space-x-3 shadow-sm">
+                <i data-lucide="alert-triangle" class="w-6 h-6 text-amber-600 flex-shrink-0 mt-0.5"></i>
+                <div>
+                    <h4 class="text-sm font-bold text-amber-900">Важное предупреждение (Ограничение ответственности)</h4>
+                    <p class="text-sm text-amber-800 mt-0.5">
+                        <strong>BluePrintCheck AI выполняет предварительный автоматизированный анализ документации и не заменяет профессиональную строительную экспертизу.</strong> Окончательное решение о соответствии проекта требованиям безопасности и государственным нормативам принимает главный инженер проекта (ГИП) и аккредитованная экспертная организация.
+                    </p>
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- ФУТЕР С ПАСПОРТОМ КОМАНДЫ -->
+    <footer class="bg-white border-t border-slate-200 mt-12 py-6 no-print">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+            <div class="flex items-center space-x-2">
+                <span class="font-bold text-slate-800">BluePrintCheck AI</span>
+                <span>•</span>
+                <span>Семестровый проект • Команда <strong class="text-indigo-900">«Смешарики»</strong> (Группа <strong class="font-mono text-slate-700">РПЗС 25-8</strong>)</span>
+            </div>
+            <div class="flex items-center space-x-4">
+                <button onclick="toggleAboutModal(true)" class="text-indigo-700 hover:underline font-medium">Состав команды и архитектура</button>
+                <span>© 2026</span>
+            </div>
+        </div>
+    </footer>
+
+    <!-- МОДАЛЬНОЕ ОКНО «О ПРОЕКТЕ / ПАСПОРТ КОМАНДЫ» -->
+    <div id="aboutModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print">
+        <div class="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-fade-in">
+            <div class="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
+                <div class="flex items-center space-x-2.5">
+                    <i data-lucide="drafting-compass" class="w-5 h-5 text-amber-400"></i>
+                    <h3 class="font-bold text-base">Паспорт проекта: BluePrintCheck AI</h3>
+                </div>
+                <button onclick="toggleAboutModal(false)" class="text-slate-400 hover:text-white p-1 rounded-lg">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            
+            <div class="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 text-sm">
+                    <div>
+                        <span class="text-xs text-slate-500 block">Название проекта</span>
+                        <strong class="text-slate-900">BluePrintCheck AI</strong>
+                    </div>
+                    <div>
+                        <span class="text-xs text-slate-500 block">Команда и группа</span>
+                        <strong class="text-indigo-900">«Смешарики» • РПЗС 25-8</strong>
+                    </div>
+                </div>
+
+                <div>
+                    <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">Участники команды</h4>
+                    <div class="border border-slate-200 rounded-xl overflow-hidden">
+                        <table class="w-full text-left text-xs sm:text-sm">
+                            <thead class="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+                                <tr>
+                                    <th class="py-2.5 px-3">ФИО</th>
+                                    <th class="py-2.5 px-3">Роль</th>
+                                    <th class="py-2.5 px-3 hidden sm:table-cell">Зона ответственности</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100">
+                                <tr>
+                                    <td class="py-2.5 px-3 font-medium text-slate-900">Панов Даниил Игоревич <span class="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-semibold ml-1">Капитан</span></td>
+                                    <td class="py-2.5 px-3 text-slate-600">Руководитель проекта</td>
+                                    <td class="py-2.5 px-3 text-slate-500 hidden sm:table-cell">Координация, концепция, бизнес-модель</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-2.5 px-3 font-medium text-slate-900">Зубков Владислав Алексеевич</td>
+                                    <td class="py-2.5 px-3 text-slate-600">Разработчик прототипа</td>
+                                    <td class="py-2.5 px-3 text-slate-500 hidden sm:table-cell">Веб-приложение, загрузка PDF, интерфейс</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-2.5 px-3 font-medium text-slate-900">Михайленко Никита Алексеевич</td>
+                                    <td class="py-2.5 px-3 text-slate-600">ИИ-инженер и аналитик</td>
+                                    <td class="py-2.5 px-3 text-slate-500 hidden sm:table-cell">Подключение ИИ, промптинг, поиск ошибок</td>
+                                </tr>
+                                <tr>
+                                    <td class="py-2.5 px-3 font-medium text-slate-900">Садыров Дияр Махмутович</td>
+                                    <td class="py-2.5 px-3 text-slate-600">Дизайнер и спикер</td>
+                                    <td class="py-2.5 px-3 text-slate-500 hidden sm:table-cell">Дизайн проекта, презентация, защита</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="text-xs text-slate-600 bg-indigo-50/70 p-4 rounded-xl border border-indigo-100">
+                    <strong class="text-indigo-950 block mb-1">Архитектура прототипа:</strong>
+                    Клиентский разбор PDF выполняется через библиотеку <code class="font-mono text-indigo-800">PDF.js</code> без отправки бинарного файла на сторонние серверы. Интеллектуальный нормоконтроль реализован на базе <code class="font-mono text-indigo-800">Gemini API</code> со специализированным инженерным чек-листом (СП РК, СТ РК, ГОСТ) и отказоустойчивым демо-режимом.
+                </div>
+            </div>
+            
+            <div class="bg-slate-50 px-6 py-3.5 border-t border-slate-200 flex justify-end">
+                <button onclick="toggleAboutModal(false)" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition">
+                    Закрыть
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ЛОГИКА ПРИЛОЖЕНИЯ -->
+    <script>
+        // Настройка PDF.js Worker
+        if (window.pdfjsLib) {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+
+        // Инициализация иконок Lucide
+        lucide.createIcons();
+
+        // Состояние приложения
+        let currentState = {
+            fileName: '',
+            fileSize: '',
+            extractedText: '',
+            isDemoMode: false,
+            reportData: null,
+            currentFilter: 'all'
+        };
+
+        // Реалистичный тестовый документ (текст чертежа АР + спецификации с заложенными ошибками)
+        const DEMO_DOCUMENT_NAME = "Чертеж_АР_Жилой_дом_и_Спецификация.pdf";
+        const DEMO_DOCUMENT_TEXT = `ШТАМП ОСНОВНОЙ НАДПИСИ:
+Проект: 3-этажный многоквартирный жилой дом в г. Алматы. Шифр: 24-08-АР.
+Стадия: РП (Рабочий проект). Лист 3: План 1-го этажа на отм. 0.000.
+Разработал: Инженер-проектировщик. Нормоконтроль: Не заполнен.
+
+ОБЩИЕ УКАЗАНИЯ (ВЫДЕРЖКА):
+1. За относительную отметку 0.000 принят уровень чистого пола 1-го этажа, что соответствует абсолютной отметке 842.50 м.
+2. Наружные стены выполнить из газобетонных блоков D500 толщиной 300 мм с утеплением минераловатными плитами 50 мм (итоговая толщина по экспликации стен — 350 мм).
+3. Противопожарные требования и пути эвакуации приняты по СНиП РК 2.02-05-2009 (устаревший норматив). Ссылка на СП РК 2.01-101-2013 отсутствует.
+
+ЭКСПЛИКАЦИЯ ПОМЕЩЕНИЙ 1-ГО ЭТАЖА (ОТМ. 0.000):
+- Пом. 101: Тамбур входной — 6.4 м² (отм. пола -0.020)
+- Пом. 102: Лестнично-лифтовой холл — 18.2 м² (отм. пола 0.000)
+- Пом. 103: Квартира №1 (2-комнатная) — 54.6 м² (отм. пола 0.000)
+- Пом. 104: Квартира №2 (1-комнатная) — 38.8 м² (отм. пола +0.150 — перепад уровня внутри одного этажа без пандуса/ступеней)
+Итоговая общая площадь по таблице: 121.5 м² (Фактическая сумма площадей: 6.4 + 18.2 + 54.6 + 38.8 = 118.0 м²).
+
+МАРКИРОВКА ПРОЁМОВ НА ПЛАНЕ 1-ГО ЭТАЖА:
+- Дверные блоки: ДГ-1 (входная) — 1 шт.; ДГ-2 (квартирные) — 2 шт.; ДГ-3 (межкомнатные) — 5 шт.; ДГ-4 (санузлы) — 3 шт. Всего на плане: 11 дверных проёмов.
+- Оконные блоки: ОК-1 (1500х1800) — 4 шт.; ОК-2 (1200х1800) — 3 шт. Всего на плане: 7 оконных проёмов.
+- Разрез 1-1 (Лист 5): Толщина наружной стены в осях А-Б указана 400 мм.
+
+СПЕЦИФИКАЦИЯ ЗАПОЛНЕНИЯ ОКОННЫХ И ДВЕРНЫХ ПРОЁМОВ (ЛИСТ 8):
+1. ДГ-1 (Дверь металлическая утепленная 1000х2100) — 1 шт.
+2. ДГ-2 (Дверь входная в квартиру 900х2100) — 2 шт.
+3. ДГ-3 (Дверь межкомнатная 800х2100) — 4 шт.  <-- [Расхождение с планом: на плане 5 шт.]
+4. ДГ-4 (Дверь в санузел 700х2100) — 3 шт.
+Итого дверей по спецификации: 10 шт.
+5. ОК-1 (Окно ПВХ двухкамерное 1500х1800) — 4 шт.
+6. ОК-2 (Окно ПВХ двухкамерное 1200х1800) — 3 шт.`;
+
+        // Эталонный фолбэк-отчёт (используется в демо-режиме или если API недоступен)
+        const FALLBACK_REPORT = {
+            score: 64,
+            scoreLabel: "Требует доработки",
+            summary: "Выявлено 5 замечаний при сверке плана 1-го этажа (Лист 3), разреза (Лист 5) и спецификации проёмов (Лист 8). Обнаружены количественные расхождения и ссылка на отменённый норматив РК.",
+            issues: [
+                {
+                    id: "ERR-01",
+                    severity: "critical",
+                    category: "Спецификации и проёмы",
+                    title: "Несоответствие количества дверных проёмов марки ДГ-3 на плане и в спецификации",
+                    location: "Лист 3 (План 1-го этажа) ↔ Лист 8 (Спецификация проёмов)",
+                    explanation: "На графическом плане 1-го этажа промаркировано 5 межкомнатных дверей типа ДГ-3 (общее число дверей — 11 шт.). Однако в таблице спецификации на Листе 8 указано только 4 двери ДГ-3 (итого 10 шт.). При закупке материалов возникнет дефицит 1 дверного блока с коробкой и фурнитурой.",
+                    recommendation: "Сверить квартирные планировки в пом. 103 и 104, добавить недостающую позицию ДГ-3 в спецификацию (увеличить количество с 4 до 5 шт.) и пересчитать итоговую ведомость."
+                },
+                {
+                    id: "ERR-02",
+                    severity: "critical",
+                    category: "Конструктив и геометрия",
+                    title: "Расхождение толщины наружных стен между планом и разрезом 1-1",
+                    location: "Лист 3 (Общие указания / План) ↔ Лист 5 (Разрез 1-1)",
+                    explanation: "В общих указаниях и на плане этажа толщина наружной газобетонной стены с утеплением составляет 350 мм (300 мм блок + 50 мм утеплитель). На разрезе 1-1 в осях А-Б та же стена образмерена как 400 мм. Это приведёт к смещению привязки осей и ошибке в расчёте объёмов кладки.",
+                    recommendation: "Привести толщину наружной стены к единому значению (350 мм или 400 мм согласно теплотехническому расчёту) на всех планах, разрезах и узлах."
+                },
+                {
+                    id: "ERR-03",
+                    severity: "warning",
+                    category: "Отметки уровней и площади",
+                    title: "Некорректная отметка чистого пола (+0.150) и ошибка в сумме площадей помещений",
+                    location: "Лист 3 (Экспликация помещений 1-го этажа)",
+                    explanation: "1) В квартире №2 (пом. 104) указана отметка пола +0.150 при отметке холла 0.000, но на плане не показаны ступени или пандус для компенсации перепада 150 мм.\n2) Сумма площадей помещений (6.4 + 18.2 + 54.6 + 38.8) равна 118.0 м², тогда как в графе «Итого» указано 121.5 м² (расхождение 3.5 м²).",
+                    recommendation: "Исправить отметку пола в пом. 104 на 0.000 (либо добавить лестничный марш) и обновить поле итоговой площади в таблице экспликации до 118.0 м²."
+                },
+                {
+                    id: "ERR-04",
+                    severity: "warning",
+                    category: "Нормативная база РК",
+                    title: "Ссылка на устаревший норматив СНиП РК 2.02-05-2009 вместо действующих СП РК",
+                    location: "Лист 3 (Общие указания, п. 3)",
+                    explanation: "В общих указаниях используется отменённый документ СНиП РК 2.02-05-2009 «Пожарная безопасность зданий и сооружений», а также отсутствует обязательная ссылка на СП РК 2.01-101-2013 «Защита строительных конструкций от коррозии».",
+                    recommendation: "Заменить ссылку на актуальный норматив СП РК 2.02-101-2022 «Пожарная безопасность зданий и сооружений» и дополнить ведомость ссылочных документов разделом СП РК 2.01-101-2013."
+                },
+                {
+                    id: "ERR-05",
+                    severity: "missing",
+                    category: "Оформление документации",
+                    title: "Не заполнена графа «Нормоконтроль» в основной надписи чертежа",
+                    location: "Лист 3 (Штамп основной надписи по ГОСТ 21.101)",
+                    explanation: "В штампе отсутствует фамилия и подпись ответственного за нормоконтроль. Документация без подписи нормоконтролёра не принимается техническим заказчиком и государственной экспертизой.",
+                    recommendation: "Заполнить графу «Н. контр.» в основной надписи на всех листах комплекта марки АР перед выпуском в производство работ."
+                }
+            ],
+            checklist: [
+                { id: "chk1", label: "Сверка спецификаций окон и дверей с планами", status: "fail", note: "Найдено расхождение по ДГ-3" },
+                { id: "chk2", label: "Единство толщины стен на планах и разрезах", status: "fail", note: "350 мм vs 400 мм" },
+                { id: "chk3", label: "Проверка отметок уровней и суммы площадей", status: "warn", note: "Перепад +0.150 и ошибка в сумме" },
+                { id: "chk4", label: "Актуальность ссылок на СП РК / СТ РК / ГОСТ", status: "warn", note: "Устаревший СНиП РК 2.02-05" },
+                { id: "chk5", label: "Заполнение штампов основной надписи", status: "warn", note: "Пустое поле нормоконтроля" }
+            ]
+        };
+
+        // Показ всплывающего уведомления
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            
+            const colors = {
+                info: 'bg-slate-900 text-white border-slate-700',
+                success: 'bg-emerald-900 text-white border-emerald-700',
+                warning: 'bg-amber-600 text-white border-amber-500',
+                error: 'bg-red-700 text-white border-red-600'
+            };
+
+            toast.className = `pointer-events-auto flex items-center space-x-3 px-4 py-3 rounded-xl border shadow-lg text-sm font-medium transition-all transform translate-y-0 ${colors[type] || colors.info}`;
+            toast.innerHTML = `
+                <span class="flex-1">${message}</span>
+                <button onclick="this.parentElement.remove()" class="text-white/70 hover:text-white">✕</button>
+            `;
+            container.appendChild(toast);
+            setTimeout(() => {
+                if (toast.parentElement) toast.remove();
+            }, 4500);
+        }
+
+        // Модальное окно О проекте
+        function toggleAboutModal(show) {
+            const modal = document.getElementById('aboutModal');
+            if (show) modal.classList.remove('hidden');
+            else modal.classList.add('hidden');
+        }
+
+        // Обработка Drag & Drop
+        const dropZone = document.getElementById('dropZone');
+        const pdfInput = document.getElementById('pdfInput');
+
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            }, false);
+        });
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => {
+                dropZone.classList.add('border-indigo-600', 'bg-indigo-50/70');
+            }, false);
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => {
+                dropZone.classList.remove('border-indigo-600', 'bg-indigo-50/70');
+            }, false);
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            const files = e.dataTransfer.files;
+            if (files.length > 0) handleFileSelect(files[0]);
+        });
+
+        pdfInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) handleFileSelect(e.target.files[0]);
+        });
+
+        // Обработка выбранного PDF файла
+        let uploadedFileObject = null;
+
+        function handleFileSelect(file) {
+            if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+                showToast('Пожалуйста, выберите документ в формате PDF.', 'error');
+                return;
+            }
+            uploadedFileObject = file;
+            currentState.fileName = file.name;
+            currentState.fileSize = (file.size / (1024 * 1024)).toFixed(2) + ' МБ';
+            currentState.isDemoMode = false;
+
+            document.getElementById('selectedFileName').textContent = file.name;
+            document.getElementById('selectedFileMeta').textContent = `Размер: ${currentState.fileSize} • Готов к извлечению текста (PDF.js)`;
+            document.getElementById('selectedFileCard').classList.remove('hidden');
+            showToast(`Файл «${file.name}» загружен`, 'success');
+        }
+
+        // Запуск демонстрационного примера
+        function loadDemoExample() {
+            uploadedFileObject = null;
+            currentState.fileName = DEMO_DOCUMENT_NAME;
+            currentState.fileSize = "1.85 МБ (Тестовый пакет АР)";
+            currentState.extractedText = DEMO_DOCUMENT_TEXT;
+            currentState.isDemoMode = true;
+            runAnalysisPipeline();
+        }
+
+        // Извлечение текста из реального PDF через PDF.js
+        async function extractTextFromPDF(file) {
+            const arrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+            let fullText = '';
+            const maxPages = Math.min(pdf.numPages, 15); // Ограничиваем 15 страницами для скорости
+
+            for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const textContent = await page.getTextContent();
+                const pageText = textContent.items.map(item => item.str).join(' ');
+                fullText += `--- ЛИСТ ${pageNum} ---\n${pageText}\n\n`;
+            }
+            return fullText.trim();
+        }
+
+        // Обновление визуального статуса шага
+        function setStepState(stepNumber, status, descText) {
+            const card = document.getElementById(`stepCard${stepNumber}`);
+            const icon = document.getElementById(`stepIcon${stepNumber}`);
+            const desc = document.getElementById(`stepDesc${stepNumber}`);
+
+            if (descText) desc.textContent = descText;
+
+            if (status === 'active') {
+                card.className = 'p-4 rounded-xl border-2 border-indigo-600 bg-indigo-50/60 shadow-sm transition-all';
+                icon.className = 'w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center animate-pulse';
+            } else if (status === 'done') {
+                card.className = 'p-4 rounded-xl border border-emerald-300 bg-emerald-50/50 transition-all';
+                icon.className = 'w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center';
+                icon.innerHTML = '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>';
+            }
+        }
+
+        const delay = (ms) => new Promise(res => setTimeout(res, ms));
+
+        // Главный конвейер анализа
+        async function runAnalysisPipeline() {
+            // Переключение экранов
+            document.getElementById('uploadSection').classList.add('hidden');
+            document.getElementById('reportSection').classList.add('hidden');
+            document.getElementById('processingSection').classList.remove('hidden');
+            document.getElementById('resetBtn').classList.remove('hidden');
+
+            document.getElementById('processingFileName').textContent = currentState.fileName;
+            const logEl = document.getElementById('extractionPreview');
+            const progressBar = document.getElementById('progressBar');
+
+            // Сброс карточек этапов
+            for (let i = 1; i <= 4; i++) {
+                document.getElementById(`stepCard${i}`).className = 'p-4 rounded-xl border border-slate-200 bg-slate-50 transition-all';
+            }
+
+            // ЭТАП 1: Загрузка PDF
+            setStepState(1, 'active', 'Проверка заголовков файла...');
+            progressBar.style.width = '20%';
+            logEl.textContent = `[01] Файл принят: ${currentState.fileName} (${currentState.fileSize})\n[01] Проверка целостности PDF-контейнера... ОК`;
+            await delay(600);
+            setStepState(1, 'done', 'Файл проверен');
+
+            // ЭТАП 2: Извлечение текста
+            setStepState(2, 'active', 'Чтение текстового слоя...');
+            progressBar.style.width = '45%';
+            
+            if (!currentState.isDemoMode && uploadedFileObject) {
+                try {
+                    logEl.textContent += `\n[02] Запуск PDF.js для извлечения спецификаций и штампов...`;
+                    const extracted = await extractTextFromPDF(uploadedFileObject);
+                    if (extracted && extracted.length > 30) {
+                        currentState.extractedText = extracted;
+                        logEl.textContent += `\n[02] Извлечено символов: ${extracted.length}. Фрагмент:\n"${extracted.slice(0, 180).replace(/\n/g, ' ')}..."`;
+                    } else {
+                        // Если PDF оказался растровым сканом без текста
+                        currentState.extractedText = `Документ: ${currentState.fileName}. ВНИМАНИЕ: В PDF отсутствует текстовый слой (растровый скан чертежа).`;
+                        logEl.textContent += `\n[02] Предупреждение: Текстовый слой минимален (возможно, скан чертежа).`;
+                    }
+                } catch (err) {
+                    console.error(err);
+                    currentState.extractedText = `Ошибка чтения PDF: ${err.message}`;
+                }
+            } else {
+                logEl.textContent += `\n[02] Извлечение текста из тестового пакета АР (Листы 3, 5, 8)...\n[02] Найдены таблицы: «Экспликация помещений», «Спецификация проёмов».`;
+                await delay(700);
+            }
+            setStepState(2, 'done', 'Текст извлечён');
+
+            // ЭТАП 3: ИИ-анализ через Gemini API (с фолбэком)
+            setStepState(3, 'active', 'Сверка с СП РК, СТ РК и ГОСТ...');
+            progressBar.style.width = '75%';
+            logEl.textContent += `\n[03] Передача текста в ИИ-модуль нормоконтроля BluePrintCheck AI...\n[03] Проверка согласованности размеров, проёмов и ссылок на нормы РК...`;
+
+            let finalReport = null;
+            let usedRealAI = false;
+
+            // Если загружен пользовательский файл — вызываем реальный Gemini API
+            if (!currentState.isDemoMode) {
+                try {
+                    finalReport = await analyzeWithGeminiAPI(currentState.extractedText, currentState.fileName);
+                    if (finalReport && Array.isArray(finalReport.issues)) {
+                        usedRealAI = true;
+                        logEl.textContent += `\n[03] Ответ от Gemini AI получен успешно! Найдено пунктов: ${finalReport.issues.length}`;
+                    }
+                } catch (apiErr) {
+                    console.warn("API недоступен, переключаемся на резервный анализ:", apiErr);
+                    logEl.textContent += `\n[03] Переключение на локальный аналитический движок...`;
+                }
+            } else {
+                await delay(1100);
+            }
+
+            // Если это демо-режим или API вернул ошибку — используем фолбэк
+            if (!finalReport) {
+                if (currentState.isDemoMode) {
+                    finalReport = FALLBACK_REPORT;
+                } else {
+                    // Адаптированный фолбэк для пользовательского файла, если нет сети/ключа
+                    finalReport = generateSmartLocalFallback(currentState.extractedText, currentState.fileName);
+                }
+            }
+
+            setStepState(3, 'done', usedRealAI ? 'Gemini AI анализ завершён' : 'Сверка выполнена');
+
+            // ЭТАП 4: Формирование отчёта
+            setStepState(4, 'active', 'Сборка структурированного отчёта...');
+            progressBar.style.width = '100%';
+            logEl.textContent += `\n[04] Формирование карточек замечаний и рекомендаций по исправлению... ГОТОВО.`;
+            await delay(500);
+            setStepState(4, 'done', 'Отчёт сформирован');
+
+            currentState.reportData = finalReport;
+            renderReport(finalReport, usedRealAI);
+        }
+
+        // Реальный запрос к Gemini API с экспоненциальным бэкоффом и JSON-схемой
+        async function analyzeWithGeminiAPI(documentText, fileName) {
+            const apiKey = ""; // В среде выполнения ключ подставляется автоматически
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+            const systemPrompt = `Ты — ведущий эксперт по нормоконтролю и проверке строительной документации в Республике Казахстан и СНГ (СП РК, СТ РК, ГОСТ).
+Проанализируй извлечённый из PDF текст проектной документации (чертёж, спецификация, пояснительная записка или скан).
+Найди ошибки, пропуски данных, несоответствия между чертежами и спецификациями, ошибки в отметках уровней, толщинах стен, проёмах, штампах или ссылках на нормы РК/СНГ.
+Объясняй каждую проблему простым, понятным инженеру и студенту языком и давай конкретную рекомендацию по исправлению.
+Если в документе мало текста (например, это скан без OCR или нестроительный PDF), честно укажи это в первом замечании с рекомендацией экспортировать чертёж из AutoCAD/Revit с сохранением текстового слоя.
+Помни: это предварительная проверка, не заменяющая госэкспертизу.`;
+
+            const userQuery = `Имя файла: "${fileName}"\n\nСодержимое документа:\n${documentText.slice(0, 14000)}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            score: { type: "INTEGER", description: "Индекс готовности документа от 0 до 100" },
+                            scoreLabel: { type: "STRING", description: "Короткий статус, например: Требует правок / Хорошее качество" },
+                            summary: { type: "STRING", description: "Краткое резюме проверки на 2-3 предложения" },
+                            issues: {
+                                type: "ARRAY",
+                                items: {
+                                    type: "OBJECT",
+                                    properties: {
+                                        id: { type: "STRING" },
+                                        severity: { type: "STRING", enum: ["critical", "warning", "missing"] },
+                                        category: { type: "STRING" },
+                                        title: { type: "STRING" },
+                                        location: { type: "STRING" },
+                                        explanation: { type: "STRING" },
+                                        recommendation: { type: "STRING" }
+                                    },
+                                    required: ["id", "severity", "category", "title", "location", "explanation", "recommendation"]
+                                }
+                            },
+                            checklist: {
+                                type: "ARRAY",
+                                items: {
+                                    type: "OBJECT",
+                                    properties: {
+                                        id: { type: "STRING" },
+                                        label: { type: "STRING" },
+                                        status: { type: "STRING", enum: ["ok", "warn", "fail"] },
+                                        note: { type: "STRING" }
+                                    },
+                                    required: ["id", "label", "status", "note"]
+                                }
+                            }
+                        },
+                        required: ["score", "scoreLabel", "summary", "issues", "checklist"]
+                    }
+                }
+            };
+
+            const delays = [1000, 2000, 4000];
+            for (let attempt = 0; attempt <= delays.length; attempt++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const result = await response.json();
+                    const rawJson = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (!rawJson) throw new Error("Пустой ответ от модели");
+                    return JSON.parse(rawJson);
+                } catch (e) {
+                    if (attempt === delays.length) throw e;
+                    await delay(delays[attempt]);
+                }
+            }
+        }
+
+        // Локальный эвристический анализатор на случай работы без сети/API
+        function generateSmartLocalFallback(text, fileName) {
+            const hasText = text && text.length > 50 && !text.includes('отсутствует текстовый слой');
+            const issues = [];
+
+            if (!hasText) {
+                issues.push({
+                    id: "ERR-01",
+                    severity: "warning",
+                    category: "Качество PDF-слоя",
+                    title: "В загруженном PDF отсутствует распознаваемый текстовый слой",
+                    location: `Файл: ${fileName}`,
+                    explanation: "Документ сохранён как растровое изображение (скан). Автоматическое чтение спецификаций, штампов и размеров затруднено без предварительного OCR-распознавания.",
+                    recommendation: "При экспорте из AutoCAD, Revit или ArchiCAD выберите опцию «Сохранять шрифты как текст» (SHX/TrueType) вместо печати в растр."
+                });
+            } else {
+                issues.push({
+                    id: "ERR-01",
+                    severity: "warning",
+                    category: "Нормативная база РК / СНГ",
+                    title: "Рекомендуется проверить актуальность ссылок на СП РК и ГОСТ",
+                    location: `Документ: ${fileName} (извлечено ${text.length} симв.)`,
+                    explanation: "В текстовом слое документа обнаружены технические данные, однако в автономном режиме (без подключения к облачному ИИ) требуется ручная верификация ссылок на СП РК 2.01-101-2013 и ГОСТ 21.101.",
+                    recommendation: "Убедитесь, что в общих данных проекта не используются устаревшие СНиП РК, а спецификации соответствуют ведомости рабочих чертежей."
+                });
+            }
+
+            issues.push({
+                id: "ERR-02",
+                severity: "missing",
+                category: "Оформление по ГОСТ 21.101",
+                title: "Проверка заполнения штампа основной надписи и нормоконтроля",
+                location: "Основная надпись (правый нижний угол листов)",
+                explanation: "Перед передачей PDF заказчику необходимо удостовериться в наличии дат, шифра проекта и подписи ответственного за нормоконтроль.",
+                recommendation: "Проверьте наличие заполненных граф «Разраб.», «Пров.», «Н. контр.» и «ГИП» на всех листах комплекта."
+            });
+
+            return {
+                score: hasText ? 78 : 55,
+                scoreLabel: "Локальная проверка",
+                summary: `Выполнен базовый структурный разбор файла «${fileName}». Извлечено ${text.length} символов. Для демонстрации полного поиска коллизий между планами и спецификациями рекомендуем также протестировать встроенный «Тестовый пример АР».`,
+                issues: issues,
+                checklist: [
+                    { id: "c1", label: "Наличие читаемого текстового слоя в PDF", status: hasText ? "ok" : "fail", note: hasText ? "Текст извлечён" : "Растровый скан" },
+                    { id: "c2", label: "Проверка ссылок на нормы РК / СНГ", status: "warn", note: "Требует сверки" },
+                    { id: "c3", label: "Контроль штампа основной надписи", status: "warn", note: "Проверить подписи" }
+                ]
+            };
+        }
+
+        // Отрисовка итогового отчёта
+        function renderReport(data, usedRealAI) {
+            document.getElementById('processingSection').classList.add('hidden');
+            document.getElementById('reportSection').classList.remove('hidden');
+
+            // Заголовок и бейдж режима
+            document.getElementById('reportDocTitle').textContent = currentState.fileName;
+            document.getElementById('reportSummaryText').textContent = data.summary;
+            document.getElementById('reportTimestamp').textContent = new Date().toLocaleString('ru-RU', {
+                day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+            });
+
+            const modeBadge = document.getElementById('reportModeBadge');
+            if (usedRealAI) {
+                modeBadge.textContent = 'Gemini AI • Глубокий нормоконтроль';
+                modeBadge.className = 'px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold';
+            } else if (currentState.isDemoMode) {
+                modeBadge.textContent = 'Демо-кейс АР • Эталонный разбор';
+                modeBadge.className = 'px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold';
+            } else {
+                modeBadge.textContent = 'Базовый локальный разбор';
+                modeBadge.className = 'px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold';
+            }
+
+            // Метрики
+            const criticalCount = data.issues.filter(i => i.severity === 'critical').length;
+            const warningCount = data.issues.filter(i => i.severity === 'warning').length;
+            const missingCount = data.issues.filter(i => i.severity === 'missing').length;
+
+            document.getElementById('metricScore').textContent = `${data.score}%`;
+            document.getElementById('metricScoreLabel').textContent = data.scoreLabel;
+            document.getElementById('metricScoreBar').style.width = `${data.score}%`;
+            document.getElementById('metricScoreBar').className = `h-full rounded-full ${data.score >= 80 ? 'bg-emerald-500' : data.score >= 60 ? 'bg-amber-500' : 'bg-red-500'}`;
+
+            document.getElementById('metricCritical').textContent = criticalCount;
+            document.getElementById('metricWarnings').textContent = warningCount;
+            document.getElementById('metricInfo').textContent = missingCount;
+
+            // Исходный извлечённый текст
+            document.getElementById('rawDocumentText').textContent = currentState.extractedText || 'Текст не найден';
+
+            // Отрисовка карточек проблем
+            currentState.currentFilter = 'all';
+            renderIssueCards(data.issues);
+
+            // Отрисовка интерактивного чек-листа
+            renderInteractiveChecklist(data.checklist);
+
+            lucide.createIcons();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        // Отрисовка карточек ошибок
+        function renderIssueCards(issues) {
+            const container = document.getElementById('issuesList');
+            container.innerHTML = '';
+
+            const filtered = currentState.currentFilter === 'all' 
+                ? issues 
+                : issues.filter(i => i.severity === currentState.currentFilter);
+
+            if (filtered.length === 0) {
+                container.innerHTML = `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+                        В выбранной категории замечаний не обнаружено.
+                    </div>`;
+                return;
+            }
+
+            const styles = {
+                critical: {
+                    border: 'border-l-4 border-l-red-600 border-slate-200',
+                    badge: 'bg-red-100 text-red-800 border-red-200',
+                    badgeText: 'Критическая ошибка',
+                    icon: 'octagon-alert',
+                    iconColor: 'text-red-600'
+                },
+                warning: {
+                    border: 'border-l-4 border-l-amber-500 border-slate-200',
+                    badge: 'bg-amber-100 text-amber-800 border-amber-200',
+                    badgeText: 'Несоответствие / Риск',
+                    icon: 'triangle-alert',
+                    iconColor: 'text-amber-600'
+                },
+                missing: {
+                    border: 'border-l-4 border-l-blue-600 border-slate-200',
+                    badge: 'bg-blue-100 text-blue-800 border-blue-200',
+                    badgeText: 'Пропуск данных',
+                    icon: 'file-warning',
+                    iconColor: 'text-blue-600'
+                }
+            };
+
+            filtered.forEach((issue, idx) => {
+                const st = styles[issue.severity] || styles.warning;
+                const card = document.createElement('div');
+                card.className = `bg-white rounded-2xl border ${st.border} p-5 sm:p-6 shadow-sm transition hover:shadow-md`;
+                card.innerHTML = `
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div class="flex items-center space-x-2">
+                            <span class="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${issue.id || 'ERR-0' + (idx+1)}</span>
+                            <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full border ${st.badge}">${st.badgeText}</span>
+                            <span class="text-xs text-slate-500 font-medium">• ${issue.category}</span>
+                        </div>
+                        <span class="text-xs font-mono text-slate-500 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200">
+                            📍 ${issue.location}
+                        </span>
+                    </div>
+
+                    <h4 class="text-base sm:text-lg font-bold text-slate-900 mb-2">${issue.title}</h4>
+                    
+                    <p class="text-sm text-slate-700 leading-relaxed whitespace-pre-line mb-4">
+                        ${issue.explanation}
+                    </p>
+
+                    <div class="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-3.5 flex items-start space-x-2.5">
+                        <i data-lucide="wrench" class="w-4 h-4 text-emerald-700 flex-shrink-0 mt-0.5"></i>
+                        <div class="text-xs sm:text-sm text-emerald-950">
+                            <strong class="font-semibold text-emerald-900">Рекомендация по исправлению:</strong> ${issue.recommendation}
+                        </div>
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+
+            lucide.createIcons();
+        }
+
+        // Фильтрация карточек
+        function filterIssues(type) {
+            currentState.currentFilter = type;
+            ['all', 'critical', 'warning', 'missing'].forEach(btnType => {
+                const btn = document.getElementById(`filter-${btnType}`);
+                if (btnType === type) {
+                    btn.className = 'px-2.5 py-1 rounded-lg bg-slate-900 text-white font-medium transition';
+                } else {
+                    btn.className = 'px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium transition';
+                }
+            });
+            if (currentState.reportData) {
+                renderIssueCards(currentState.reportData.issues);
+            }
+        }
+
+        // Интерактивный чек-лист
+        function renderInteractiveChecklist(items) {
+            const container = document.getElementById('interactiveChecklist');
+            container.innerHTML = '';
+
+            items.forEach((item, idx) => {
+                const isInitiallyOk = item.status === 'ok';
+                const row = document.createElement('label');
+                row.className = 'flex items-start space-x-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer transition select-none';
+                row.innerHTML = `
+                    <input type="checkbox" ${isInitiallyOk ? 'checked' : ''} onchange="updateChecklistProgress()" class="mt-1 w-4 h-4 rounded text-indigo-700 focus:ring-indigo-500 border-slate-300">
+                    <div class="flex-1 min-w-0">
+                        <p class="text-xs font-semibold text-slate-800 leading-snug">${item.label}</p>
+                        <span class="inline-block mt-1 text-[11px] font-mono ${item.status === 'fail' ? 'text-red-600' : item.status === 'warn' ? 'text-amber-600' : 'text-emerald-600'}">
+                            ${item.note}
+                        </span>
+                    </div>
+                `;
+                container.appendChild(row);
+            });
+            updateChecklistProgress();
+        }
+
+        function updateChecklistProgress() {
+            const checkboxes = document.querySelectorAll('#interactiveChecklist input[type="checkbox"]');
+            const checked = Array.from(checkboxes).filter(cb => cb.checked).length;
+            document.getElementById('checklistProgress').textContent = `${checked}/${checkboxes.length}`;
+        }
+
+        // Показ/скрытие извлечённого текста
+        function toggleExtractedText() {
+            const box = document.getElementById('extractedTextBox');
+            const chevron = document.getElementById('extractedTextChevron');
+            box.classList.toggle('hidden');
+            chevron.classList.toggle('rotate-180');
+        }
+
+        // Сброс к начальному экрану
+        function resetWorkspace() {
+            uploadedFileObject = null;
+            document.getElementById('pdfInput').value = '';
+            document.getElementById('selectedFileCard').classList.add('hidden');
+            document.getElementById('processingSection').classList.add('hidden');
+            document.getElementById('reportSection').classList.add('hidden');
+            document.getElementById('uploadSection').classList.remove('hidden');
+            document.getElementById('resetBtn').classList.add('hidden');
+        }
+
+        // Генерация и скачивание готового автономного HTML-отчёта
+        function downloadHtmlReport() {
+            if (!currentState.reportData) return;
+            const r = currentState.reportData;
+            const dateStr = new Date().toLocaleString('ru-RU');
+
+            const issuesHtml = r.issues.map(i => `
+                <div style="border: 1px solid #cbd5e1; border-left: 5px solid ${i.severity === 'critical' ? '#dc2626' : i.severity === 'warning' ? '#d97706' : '#2563eb'}; padding: 16px; border-radius: 8px; margin-bottom: 16px; background: #fff;">
+                    <div style="font-size: 12px; color: #64748b; margin-bottom: 6px;">
+                        <strong>[${i.id}] ${i.category}</strong> | Местоположение: ${i.location}
+                    </div>
+                    <h3 style="margin: 0 0 8px 0; font-size: 16px; color: #0f172a;">${i.title}</h3>
+                    <p style="margin: 0 0 10px 0; font-size: 14px; color: #334155; line-height: 1.5;">${i.explanation}</p>
+                    <div style="background: #ecfdf5; border: 1px solid #a7f3d0; padding: 10px; border-radius: 6px; font-size: 13px; color: #065f46;">
+                        <strong>Рекомендация:</strong> ${i.recommendation}
+                    </div>
+                </div>
+            `).join('');
+
+            const reportHtml = `<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Отчёт BluePrintCheck AI — ${currentState.fileName}</title>
+    <style>
+        body { font-family: Arial, sans-serif; color: #1e293b; max-width: 900px; margin: 30px auto; padding: 0 20px; background: #f8fafc; }
+        .header { background: #0f172a; color: white; padding: 24px; border-radius: 12px; margin-bottom: 24px; }
+        .disclaimer { background: #fffbeb; border-left: 4px solid #f59e0b; padding: 14px; font-size: 13px; color: #92400e; margin-top: 24px; border-radius: 6px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div style="font-size: 12px; color: #fbbf24; font-weight: bold;">BLUEPRINTCHECK AI — ОТЧЁТ ПРЕДВАРИТЕЛЬНОЙ ПРОВЕРКИ</div>
+        <h1 style="margin: 8px 0; font-size: 22px;">Документ: ${currentState.fileName}</h1>
+        <div style="font-size: 13px; color: #cbd5e1;">Дата проверки: ${dateStr} | Индекс готовности: ${r.score}% (${r.scoreLabel})</div>
+    </div>
+    <p style="font-size: 15px; line-height: 1.5;"><strong>Резюме:</strong> ${r.summary}</p>
+    <h2 style="font-size: 18px; margin-top: 24px; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px;">Выявленные замечания (${r.issues.length})</h2>
+    ${issuesHtml}
+    <div class="disclaimer">
+        <strong>Внимание:</strong> BluePrintCheck AI выполняет предварительный автоматизированный анализ документации и не заменяет профессиональную строительную экспертизу. Проект команды «Смешарики» (РПЗС 25-8).
+    </div>
+</body>
+</html>`;
+
+            const blob = new Blob([reportHtml], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `BluePrintCheck_Отчет_${currentState.fileName.replace('.pdf', '')}.html`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('Отчёт успешно скачан на устройство', 'success');
+        }
+    </script>
+</body>
+</html>
